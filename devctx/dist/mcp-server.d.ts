@@ -2,19 +2,12 @@
 /**
  * DevContext MCP Server
  *
- * Exposes DevContext functionality as MCP tools and resources
- * for Claude Code and other MCP-compatible clients.
+ * Lets any MCP-capable agent (Claude Code, Codex, Gemini CLI, Cursor,
+ * Windsurf, Copilot, ...) read and write the same shared context, and hand
+ * work to one another. The calling agent is identified from the MCP
+ * handshake (clientInfo.name), so entries are attributed automatically.
  *
  * Usage:
- *   devctx-mcp                    # stdio transport (default)
- *
- * Configure in Claude Code's MCP settings:
- *   {
- *     "mcpServers": {
- *       "devctx": {
- *         "command": "devctx-mcp"
- *       }
- *     }
- *   }
+ *   devctx-mcp                    # stdio transport, run from inside the repo
  */
 export {};

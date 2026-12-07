@@ -1,16 +1,9 @@
 import chalk from "chalk";
 import inquirer from "inquirer";
-import { v4 as uuid } from "uuid";
-import { isInitialized, saveContext } from "../core/context";
-import {
-  getCurrentBranch,
-  getRepoName,
-  getChangedFiles,
-  getStagedFiles,
-  getRecentCommits,
-  getAuthor,
-} from "../core/git";
-import { ContextEntry } from "../core/types";
+import { isInitialized, saveContext, buildEntry, splitList } from "../core/context";
+import { getRepoRoot } from "../core/git";
+import { detectAgent } from "../core/agents";
+import { AgentInfo } from "../core/types";
 import { extractFromEditorSessions } from "../core/parser";
 
 interface SaveOptions {
@@ -23,6 +16,12 @@ interface SaveOptions {
   assignee?: string;
   handoffNote?: string;
   auto?: boolean;
+  from?: string;
+  agent?: string;
+  model?: string;
+  sessionId?: string;
+  questions?: string;
+  files?: string;
 }
 
 export async function saveCommand(message?: string, options?: SaveOptions) {
@@ -32,31 +31,23 @@ export async function saveCommand(message?: string, options?: SaveOptions) {
   }
 
   try {
-    const [branch, repo, filesChanged, filesStaged, recentCommits, author] = await Promise.all([
-      getCurrentBranch(),
-      getRepoName(),
-      getChangedFiles(),
-      getStagedFiles(),
-      getRecentCommits(),
-      getAuthor(),
-    ]);
-
     let task = message || "";
     let approaches: string[] = [];
     let decisions: string[] = [];
     let currentState = "";
     let nextSteps: string[] = [];
     let blockers: string[] = [];
+    let source = "manual";
+    let extractedAgent: Partial<AgentInfo> = {};
 
     // Check if structured flags were provided (AI agent mode)
     const hasStructuredInput =
-      options?.approaches || options?.decisions || options?.state || options?.nextSteps;
+      options?.approaches || options?.decisions || options?.state || options?.nextSteps || options?.blockers;
 
     if (options?.auto) {
       // Auto-extract mode — read from editor session data
       console.log(chalk.gray("  Scanning editor sessions for context..."));
-      const cwd = process.cwd();
-      const extracted = await extractFromEditorSessions(cwd);
+      const extracted = await extractFromEditorSessions(await getRepoRoot(), options.from);
 
       if (extracted) {
         task = message || extracted.task;
@@ -65,6 +56,8 @@ export async function saveCommand(message?: string, options?: SaveOptions) {
         currentState = extracted.currentState;
         nextSteps = extracted.nextSteps;
         blockers = extracted.blockers;
+        source = `auto:${extracted.source}`;
+        extractedAgent = { name: extracted.agent, sessionId: extracted.sessionId, model: extracted.model };
         console.log(chalk.gray(`  Found context from: ${extracted.source}`));
       } else {
         console.log(chalk.yellow("⚠ No editor session data found. Using message only."));
@@ -74,19 +67,11 @@ export async function saveCommand(message?: string, options?: SaveOptions) {
     } else if (hasStructuredInput && message) {
       // Programmatic mode — AI agent is passing structured context
       task = message;
-      approaches = options?.approaches
-        ? options.approaches.split(";;").map((s) => s.trim()).filter(Boolean)
-        : [];
-      decisions = options?.decisions
-        ? options.decisions.split(";;").map((s) => s.trim()).filter(Boolean)
-        : [];
+      approaches = splitList(options?.approaches);
+      decisions = splitList(options?.decisions);
       currentState = options?.state || message;
-      nextSteps = options?.nextSteps
-        ? options.nextSteps.split(";;").map((s) => s.trim()).filter(Boolean)
-        : [];
-      blockers = options?.blockers
-        ? options.blockers.split(";;").map((s) => s.trim()).filter(Boolean)
-        : [];
+      nextSteps = splitList(options?.nextSteps);
+      blockers = splitList(options?.blockers);
     } else if (!message) {
       // Interactive mode
       const answers = await inquirer.prompt([
@@ -129,30 +114,19 @@ export async function saveCommand(message?: string, options?: SaveOptions) {
       ]);
 
       task = answers.task;
-      approaches = answers.approaches
-        ? answers.approaches.split(",").map((s: string) => s.trim()).filter(Boolean)
-        : [];
-      decisions = answers.decisions
-        ? answers.decisions.split(",").map((s: string) => s.trim()).filter(Boolean)
-        : [];
+      approaches = splitList(answers.approaches, ",");
+      decisions = splitList(answers.decisions, ",");
       currentState = answers.currentState;
-      nextSteps = answers.nextSteps
-        ? answers.nextSteps.split(",").map((s: string) => s.trim()).filter(Boolean)
-        : [];
-      blockers = answers.blockers
-        ? answers.blockers.split(",").map((s: string) => s.trim()).filter(Boolean)
-        : [];
+      nextSteps = splitList(answers.nextSteps, ",");
+      blockers = splitList(answers.blockers, ",");
     } else {
       // Simple message mode
       currentState = message;
     }
 
-    const entry: ContextEntry = {
-      id: uuid(),
-      timestamp: new Date().toISOString(),
-      branch,
-      repo,
-      author,
+    const questions = splitList(options?.questions);
+    const keyFiles = splitList(options?.files, ",");
+    const entry = await buildEntry({
       task,
       goal: options?.goal,
       approaches,
@@ -160,18 +134,24 @@ export async function saveCommand(message?: string, options?: SaveOptions) {
       currentState,
       nextSteps,
       blockers: blockers.length > 0 ? blockers : undefined,
-      filesChanged,
-      filesStaged,
-      recentCommits,
+      openQuestions: questions.length > 0 ? questions : undefined,
+      keyFiles: keyFiles.length > 0 ? keyFiles : undefined,
+      // Explicit flags win; otherwise credit the agent whose transcript we parsed.
+      agent: detectAgent({
+        name: options?.agent || extractedAgent.name,
+        model: options?.model || extractedAgent.model,
+        sessionId: options?.sessionId || extractedAgent.sessionId,
+      }),
+      source,
       assignee: options?.assignee,
       handoffNote: options?.handoffNote,
-    };
+    });
 
-    const savedTo = await saveContext(entry);
-    console.log(chalk.green(`✓ Context saved for branch: ${chalk.bold(branch)}`));
+    await saveContext(entry);
+    console.log(chalk.green(`✓ Context saved for branch: ${chalk.bold(entry.branch)}`) + chalk.gray(` (by ${entry.agent?.name})`));
     console.log(
       chalk.gray(
-        `  ${filesChanged.length} files changed, ${recentCommits.length} recent commits captured`
+        `  ${entry.filesChanged.length} files changed, ${entry.recentCommits.length} recent commits captured`
       )
     );
     if (approaches.length > 0) {

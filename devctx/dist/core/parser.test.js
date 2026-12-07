@@ -71,7 +71,7 @@ The bug is reproduced on iPhone SE. Fix involves adding overflow-hidden to conta
     test("should extract context from Claude Code session", async () => {
         // Setup mock Claude Code structure
         const repoPath = "/Users/techie/my-repo";
-        const encodedPath = repoPath.replace(/\//g, "-");
+        const encodedPath = (0, parser_1.claudeProjectDirName)(repoPath);
         const projectDir = path_1.default.join(MOCK_HOME, ".claude", "projects", encodedPath);
         fs_1.default.mkdirSync(projectDir, { recursive: true });
         // Session JSONL

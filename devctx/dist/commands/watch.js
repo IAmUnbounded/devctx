@@ -10,6 +10,7 @@ const uuid_1 = require("uuid");
 const context_1 = require("../core/context");
 const git_1 = require("../core/git");
 const parser_1 = require("../core/parser");
+const agents_1 = require("../core/agents");
 const config_1 = require("../utils/config");
 async function watchCommand(options) {
     if (!(await (0, context_1.isInitialized)())) {
@@ -72,6 +73,8 @@ async function watchCommand(options) {
                     filesChanged,
                     filesStaged,
                     recentCommits,
+                    source: "watch",
+                    agent: (0, agents_1.detectAgent)({ name: chatContext?.agent, sessionId: chatContext?.sessionId, model: chatContext?.model }),
                 };
                 await (0, context_1.saveContext)(entry);
                 const now = new Date();

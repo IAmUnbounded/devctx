@@ -20,7 +20,7 @@ When the user says `/save-context`, you must introspect the **entire current con
 
 // turbo
 ```bash
-devctx save "TASK_SUMMARY" \
+devctx save "TASK_SUMMARY" --agent antigravity \
   --approaches "approach 1;; approach 2;; approach 3" \
   --decisions "decision 1;; decision 2" \
   --state "Current state description" \

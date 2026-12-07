@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.logCommand = logCommand;
 const chalk_1 = __importDefault(require("chalk"));
+const agents_1 = require("../core/agents");
 const context_1 = require("../core/context");
 const git_1 = require("../core/git");
 async function logCommand(options) {
@@ -23,7 +24,7 @@ async function logCommand(options) {
             console.log(chalk_1.default.bold("\nAll branches:\n"));
             sessions.slice(0, count).forEach((s) => {
                 const date = new Date(s.timestamp).toLocaleString();
-                console.log(`  ${chalk_1.default.gray(`[${date}]`)} ${chalk_1.default.cyan(s.branch)} ${s.task}`);
+                console.log(`  ${chalk_1.default.gray(`[${date}]`)} ${chalk_1.default.cyan(s.branch)} ${chalk_1.default.magenta((0, agents_1.agentLabel)(s.agent))} ${s.task}`);
             });
         }
         else {
@@ -39,7 +40,8 @@ async function logCommand(options) {
                 .reverse()
                 .forEach((e) => {
                 const date = new Date(e.timestamp).toLocaleString();
-                console.log(`  ${chalk_1.default.gray(`[${date}]`)} ${e.task}`);
+                const ho = e.handoff ? chalk_1.default.yellow(` [handoff → ${e.handoff.to}: ${e.handoff.status}]`) : "";
+                console.log(`  ${chalk_1.default.gray(`[${date}]`)} ${chalk_1.default.magenta((0, agents_1.agentLabel)(e.agent))} ${e.task}${ho}`);
                 if (e.currentState) {
                     console.log(`    ${chalk_1.default.gray("└─")} ${e.currentState}`);
                 }

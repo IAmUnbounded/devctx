@@ -1,11 +1,6 @@
 import chalk from "chalk";
-import fs from "fs";
-import path from "path";
-import {
-    isInitialized,
-    loadBranchContext,
-    getDevCtxDir,
-} from "../core/context";
+import { v4 as uuid } from "uuid";
+import { isInitialized, loadBranchContext, saveContext } from "../core/context";
 import { getCurrentBranch } from "../core/git";
 import { callAI } from "../core/ai";
 import { ContextEntry } from "../core/types";
@@ -83,34 +78,29 @@ Be concise but preserve important decisions and learnings.`;
             return;
         }
 
-        // Create compressed entry from the oldest entry's metadata
+        // The summary is a new entry that supersedes the old ones. Nothing is
+        // deleted, so a shared .devctx/ stays merge-safe and history is recoverable.
         const compressed: ContextEntry = {
             ...toCompress[0],
+            id: uuid(),
             task: parsed.task || toCompress[0].task,
             approaches: parsed.approaches || [],
             decisions: parsed.decisions || [],
             currentState: parsed.currentState || "",
             nextSteps: parsed.nextSteps || [],
-            timestamp: toCompress[0].timestamp, // keep oldest timestamp
+            timestamp: toCompress[0].timestamp, // keep oldest timestamp so ordering holds
+            source: "compress",
+            handoff: undefined,
+            supersedes: toCompress.map((e) => e.id),
         };
-
-        // Replace branch file with compressed + latest
-        const dir = await getDevCtxDir();
-        const branchFile = path.join(
-            dir,
-            "branches",
-            `${branch.replace(/\//g, "__")}.json`
-        );
-
-        const newEntries = [compressed, latest];
-        fs.writeFileSync(branchFile, JSON.stringify(newEntries, null, 2));
+        await saveContext(compressed);
 
         console.log(
             chalk.green(
                 `✓ Compressed ${entries.length} entries → 2 entries for branch: ${chalk.bold(branch)}`
             )
         );
-        console.log(chalk.gray(`  Kept: 1 compressed summary + latest entry`));
+        console.log(chalk.gray(`  Kept: 1 compressed summary + latest entry (originals remain on disk, marked superseded)`));
         console.log(chalk.cyan(`  Summary: ${parsed.task}`));
         console.log();
     } catch (err: any) {

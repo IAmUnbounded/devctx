@@ -4,32 +4,53 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.extractFromEditorSessions = extractFromEditorSessions;
+exports.claudeProjectDirName = claudeProjectDirName;
+exports.summarizeTranscript = summarizeTranscript;
+exports.extractFromCodex = extractFromCodex;
+exports.geminiProjectHashes = geminiProjectHashes;
+exports.extractFromGeminiCli = extractFromGeminiCli;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const os_1 = __importDefault(require("os"));
 const readline_1 = __importDefault(require("readline"));
+const crypto_1 = __importDefault(require("crypto"));
+/** Sources that can be tied to this repo, newest wins. */
+const REPO_SCOPED = {
+    "claude-code": (p) => extractFromClaudeCode(p),
+    codex: (p) => extractFromCodex(p),
+    "gemini-cli": (p) => extractFromGeminiCli(p),
+};
+/** Sources with no reliable repo mapping: only used when nothing repo-scoped exists. */
+const UNSCOPED = {
+    antigravity: (p) => extractFromAntigravity(p),
+    cursor: (p) => extractFromCursor(p),
+};
 /**
  * Attempt to auto-extract context from AI editor session data.
  * Scans Claude Code, Antigravity, Cursor, and Windsurf storage.
  */
-async function extractFromEditorSessions(repoPath) {
-    // Try each source in priority order
-    const extractors = [
-        extractFromClaudeCode,
-        extractFromAntigravity,
-        extractFromCursor,
-    ];
-    for (const extractor of extractors) {
-        try {
-            const result = await extractor(repoPath);
-            if (result && result.task)
-                return result;
+async function extractFromEditorSessions(repoPath, only) {
+    const run = async (table) => {
+        const found = [];
+        for (const [name, extractor] of Object.entries(table)) {
+            if (only && only !== name)
+                continue;
+            try {
+                const result = await extractor(repoPath);
+                if (result && result.task)
+                    found.push({ agent: name, ...result });
+            }
+            catch {
+                // A broken or unfamiliar store should never block the others.
+            }
         }
-        catch {
-            // Continue to next extractor
-        }
-    }
-    return null;
+        return found.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0))[0] ?? null;
+    };
+    return (await run(REPO_SCOPED)) ?? (await run(UNSCOPED));
+}
+/** Claude Code names project folders by replacing every non-alphanumeric char with "-". */
+function claudeProjectDirName(repoPath) {
+    return path_1.default.resolve(repoPath).replace(/[^a-zA-Z0-9]/g, "-");
 }
 // -------------------------------------------------------------------
 // Claude Code: ~/.claude/projects/<encoded-path>/<sessionId>.jsonl
@@ -39,22 +60,14 @@ async function extractFromClaudeCode(repoPath) {
     const claudeDir = path_1.default.join(home, ".claude", "projects");
     if (!fs_1.default.existsSync(claudeDir))
         return null;
-    // Find the project folder matching this repo path
-    // Claude encodes paths by replacing / with -
-    const encodedPath = repoPath.replace(/\//g, "-");
+    const encodedPath = claudeProjectDirName(repoPath);
     const projectDirs = fs_1.default.readdirSync(claudeDir);
-    const matchingDir = projectDirs.find((d) => encodedPath.endsWith(d) || d.endsWith(encodedPath.slice(1)));
+    const matchingDir = projectDirs.find((d) => d === encodedPath) ||
+        projectDirs.find((d) => d.toLowerCase() === encodedPath.toLowerCase());
     if (!matchingDir)
         return null;
     const projectPath = path_1.default.join(claudeDir, matchingDir);
-    // 1. Try memory files first (most structured)
-    const memoryDir = path_1.default.join(projectPath, "memory");
-    if (fs_1.default.existsSync(memoryDir)) {
-        const memoryResult = parseClaudeMemory(memoryDir);
-        if (memoryResult)
-            return memoryResult;
-    }
-    // 2. Parse the most recent session JSONL
+    // 1. The most recent session transcript says what is happening *now*.
     const jsonlFiles = fs_1.default
         .readdirSync(projectPath)
         .filter((f) => f.endsWith(".jsonl"))
@@ -63,10 +76,19 @@ async function extractFromClaudeCode(repoPath) {
         mtime: fs_1.default.statSync(path_1.default.join(projectPath, f)).mtime.getTime(),
     }))
         .sort((a, b) => b.mtime - a.mtime);
-    if (jsonlFiles.length === 0)
-        return null;
-    const latestSession = path_1.default.join(projectPath, jsonlFiles[0].name);
-    return await parseClaudeSession(latestSession);
+    if (jsonlFiles.length > 0) {
+        const parsed = await parseClaudeSession(path_1.default.join(projectPath, jsonlFiles[0].name));
+        if (parsed)
+            return { ...parsed, mtime: jsonlFiles[0].mtime };
+    }
+    // 2. Fall back to long-lived memory files.
+    const memoryDir = path_1.default.join(projectPath, "memory");
+    if (fs_1.default.existsSync(memoryDir)) {
+        const memoryResult = parseClaudeMemory(memoryDir);
+        if (memoryResult)
+            return { ...memoryResult, mtime: fs_1.default.statSync(memoryDir).mtime.getTime() };
+    }
+    return null;
 }
 function parseClaudeMemory(memoryDir) {
     const files = fs_1.default.readdirSync(memoryDir).filter((f) => f.endsWith(".md"));
@@ -121,59 +143,54 @@ function parseClaudeMemory(memoryDir) {
     };
 }
 async function parseClaudeSession(sessionPath) {
-    // Read ALL lines — we need both the first messages (intent) and last messages (state)
-    const allLines = await readLastLines(sessionPath, 500);
-    // Separate into first messages (intent) and last messages (current state)
-    const firstUserMessages = [];
-    const lastUserMessages = [];
-    const lastAssistantMessages = [];
-    for (const line of allLines) {
+    const lines = await readLastLines(sessionPath, 500);
+    const user = [];
+    const assistant = [];
+    let sessionId;
+    let model;
+    for (const line of lines) {
         try {
             const entry = JSON.parse(line);
+            sessionId = sessionId || entry.sessionId;
+            if (entry.type === "assistant" && entry.message?.model)
+                model = entry.message.model;
             const text = extractMessageText(entry);
             if (!text || text.length < 5)
                 continue;
-            if (entry.type === "user") {
-                // Collect first 3 user messages as intent
-                if (firstUserMessages.length < 3) {
-                    firstUserMessages.push(text);
-                }
-                lastUserMessages.push(text);
-            }
-            else if (entry.type === "assistant" && text.length > 20) {
-                lastAssistantMessages.push(text);
-            }
+            if (entry.type === "user" && !entry.isMeta)
+                user.push(text);
+            else if (entry.type === "assistant")
+                assistant.push(text);
         }
         catch {
             // Skip malformed lines
         }
     }
-    if (firstUserMessages.length === 0)
+    const result = summarizeTranscript(user, assistant, "claude-code-session");
+    return result && { ...result, sessionId, model };
+}
+/**
+ * Turn a raw transcript (any provider) into structured context:
+ * first user message = intent, later assistant messages = decisions/state.
+ */
+function summarizeTranscript(userMessages, assistantMessages, source) {
+    // Agents inject environment/instruction blocks as user turns; they are not intent.
+    const user = userMessages.filter((m) => !/^\s*<(environment_context|user_instructions|system-reminder|command-)/.test(m));
+    if (user.length === 0)
         return null;
-    // The FIRST user message is the intent — what they wanted to do
-    const intent = firstUserMessages[0];
+    const intent = user[0];
     const intentFirstLine = intent.split("\n")[0].trim();
-    // Use first line if short, or first 200 chars
     const task = intentFirstLine.length < 300 ? intentFirstLine : intent.slice(0, 200);
-    // Later user messages show what else was requested
-    const additionalRequests = firstUserMessages.slice(1).map((m) => {
-        const line = m.split("\n")[0].trim();
-        return line.length < 200 ? line : line.slice(0, 200);
-    });
-    // Use assistant messages for decisions/approaches/state
-    const recentAssistant = lastAssistantMessages.slice(-10);
-    const decisions = extractDecisions(recentAssistant);
-    const approaches = extractApproaches(recentAssistant);
-    const currentState = extractState(recentAssistant);
-    const nextSteps = extractNextSteps(recentAssistant);
+    const additionalRequests = user.slice(1, 3).map((m) => m.split("\n")[0].trim().slice(0, 200));
+    const recentAssistant = assistantMessages.filter((m) => m.length > 20).slice(-10);
     return {
         task,
-        approaches: [...additionalRequests.map(r => `User also asked: ${r}`), ...approaches],
-        decisions,
-        currentState: currentState || "Session data parsed from Claude Code",
-        nextSteps,
+        approaches: [...additionalRequests.map((r) => `User also asked: ${r}`), ...extractApproaches(recentAssistant)],
+        decisions: extractDecisions(recentAssistant),
+        currentState: extractState(recentAssistant) || `Session data parsed from ${source}`,
+        nextSteps: extractNextSteps(recentAssistant),
         blockers: [],
-        source: "claude-code-session",
+        source,
     };
 }
 function extractMessageText(entry) {
@@ -385,6 +402,160 @@ async function extractFromAntigravity(repoPath) {
         blockers: [],
         source: "antigravity",
     };
+}
+// -------------------------------------------------------------------
+// OpenAI Codex CLI: $CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl
+// -------------------------------------------------------------------
+const samePath = (a, b) => path_1.default.resolve(a).replace(/[\\/]+$/, "").toLowerCase() === path_1.default.resolve(b).replace(/[\\/]+$/, "").toLowerCase();
+/** Newest files under a YYYY/MM/DD tree, without walking all of history. */
+function newestDatedFiles(root, limit) {
+    const out = [];
+    const desc = (dir) => fs_1.default.existsSync(dir) ? fs_1.default.readdirSync(dir).sort().reverse().map((d) => path_1.default.join(dir, d)) : [];
+    for (const y of desc(root)) {
+        for (const m of desc(y)) {
+            for (const d of desc(m)) {
+                if (!fs_1.default.statSync(d).isDirectory())
+                    continue;
+                const files = desc(d).filter((f) => f.endsWith(".jsonl"));
+                files.sort((a, b) => fs_1.default.statSync(b).mtimeMs - fs_1.default.statSync(a).mtimeMs);
+                out.push(...files);
+                if (out.length >= limit)
+                    return out.slice(0, limit);
+            }
+        }
+    }
+    return out;
+}
+function codexText(content) {
+    if (typeof content === "string")
+        return content;
+    if (!Array.isArray(content))
+        return "";
+    return content
+        .filter((c) => typeof c?.text === "string" && /text$/.test(c.type || "text"))
+        .map((c) => c.text)
+        .join("\n");
+}
+async function extractFromCodex(repoPath) {
+    const home = process.env.CODEX_HOME || path_1.default.join(os_1.default.homedir(), ".codex");
+    const candidates = newestDatedFiles(path_1.default.join(home, "sessions"), 40);
+    for (const file of candidates) {
+        const lines = await readLastLines(file, 2000);
+        let cwd;
+        let sessionId;
+        let model;
+        const user = [];
+        const assistant = [];
+        for (const line of lines) {
+            let entry;
+            try {
+                entry = JSON.parse(line);
+            }
+            catch {
+                continue;
+            }
+            // Newer rollouts wrap items as {type, payload}; older ones are bare items.
+            const item = entry.payload && entry.type !== "message" ? entry.payload : entry;
+            if (entry.type === "session_meta") {
+                cwd = item.cwd ?? cwd;
+                sessionId = item.id ?? sessionId;
+                continue;
+            }
+            if (entry.type === "turn_context") {
+                cwd = cwd ?? item.cwd;
+                model = item.model ?? model;
+                continue;
+            }
+            if (!sessionId && entry.id && entry.instructions !== undefined)
+                sessionId = entry.id;
+            if (item.type !== "message")
+                continue;
+            const text = codexText(item.content);
+            if (!cwd)
+                cwd = text.match(/<cwd>([^<]+)<\/cwd>/)?.[1]?.trim();
+            if (!text || text.length < 5)
+                continue;
+            if (item.role === "user")
+                user.push(text);
+            else if (item.role === "assistant")
+                assistant.push(text);
+        }
+        if (!cwd || !samePath(cwd, repoPath))
+            continue;
+        const result = summarizeTranscript(user, assistant, "codex-session");
+        if (result)
+            return { ...result, sessionId, model, mtime: fs_1.default.statSync(file).mtimeMs };
+    }
+    return null;
+}
+// -------------------------------------------------------------------
+// Gemini CLI: ~/.gemini/tmp/<sha256(projectRoot)>/chats/session-*.json
+// -------------------------------------------------------------------
+function geminiText(content) {
+    if (typeof content === "string")
+        return content;
+    if (Array.isArray(content))
+        return content.map((p) => (typeof p === "string" ? p : p?.text || "")).join("\n");
+    return "";
+}
+function geminiProjectHashes(repoPath) {
+    const variants = new Set([repoPath, path_1.default.resolve(repoPath)]);
+    return [...variants].map((v) => crypto_1.default.createHash("sha256").update(v).digest("hex"));
+}
+async function extractFromGeminiCli(repoPath) {
+    const tmp = path_1.default.join(os_1.default.homedir(), ".gemini", "tmp");
+    if (!fs_1.default.existsSync(tmp))
+        return null;
+    for (const hash of geminiProjectHashes(repoPath)) {
+        const projectDir = path_1.default.join(tmp, hash);
+        if (!fs_1.default.existsSync(projectDir))
+            continue;
+        // Full chats (user + model turns), newest first.
+        const chatsDir = path_1.default.join(projectDir, "chats");
+        const chats = fs_1.default.existsSync(chatsDir)
+            ? fs_1.default
+                .readdirSync(chatsDir)
+                .filter((f) => f.endsWith(".json"))
+                .map((f) => path_1.default.join(chatsDir, f))
+                .sort((a, b) => fs_1.default.statSync(b).mtimeMs - fs_1.default.statSync(a).mtimeMs)
+            : [];
+        for (const file of chats) {
+            try {
+                const chat = JSON.parse(fs_1.default.readFileSync(file, "utf-8"));
+                const messages = chat.messages || [];
+                const user = messages.filter((m) => m.type === "user").map((m) => geminiText(m.content));
+                const model = messages.filter((m) => m.type === "gemini" || m.type === "model");
+                const result = summarizeTranscript(user, model.map((m) => geminiText(m.content)), "gemini-cli-session");
+                if (result) {
+                    return {
+                        ...result,
+                        sessionId: chat.sessionId,
+                        model: model.map((m) => m.model).filter(Boolean).pop(),
+                        mtime: fs_1.default.statSync(file).mtimeMs,
+                    };
+                }
+            }
+            catch {
+                // try the next file
+            }
+        }
+        // Older versions only log user prompts.
+        const logs = path_1.default.join(projectDir, "logs.json");
+        if (fs_1.default.existsSync(logs)) {
+            try {
+                const entries = JSON.parse(fs_1.default.readFileSync(logs, "utf-8"));
+                const last = entries[entries.length - 1];
+                const session = entries.filter((e) => e.sessionId === last?.sessionId && e.type === "user");
+                const result = summarizeTranscript(session.map((e) => String(e.message ?? "")), [], "gemini-cli-log");
+                if (result)
+                    return { ...result, sessionId: last?.sessionId, mtime: fs_1.default.statSync(logs).mtimeMs };
+            }
+            catch {
+                // ignore
+            }
+        }
+    }
+    return null;
 }
 // -------------------------------------------------------------------
 // Cursor: ~/.cursor/ (basic search)

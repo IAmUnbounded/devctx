@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { extractFromEditorSessions } from "./parser";
+import { extractFromEditorSessions, claudeProjectDirName } from "./parser";
 
 // Mock os.homedir()
 jest.mock("os");
@@ -86,7 +86,7 @@ The bug is reproduced on iPhone SE. Fix involves adding overflow-hidden to conta
     test("should extract context from Claude Code session", async () => {
         // Setup mock Claude Code structure
         const repoPath = "/Users/techie/my-repo";
-        const encodedPath = repoPath.replace(/\//g, "-");
+        const encodedPath = claudeProjectDirName(repoPath);
         const projectDir = path.join(MOCK_HOME, ".claude", "projects", encodedPath);
         fs.mkdirSync(projectDir, { recursive: true });
 

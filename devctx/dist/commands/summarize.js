@@ -9,6 +9,7 @@ const uuid_1 = require("uuid");
 const context_1 = require("../core/context");
 const git_1 = require("../core/git");
 const ai_1 = require("../core/ai");
+const agents_1 = require("../core/agents");
 const simple_git_1 = __importDefault(require("simple-git"));
 const git = (0, simple_git_1.default)();
 async function summarizeCommand() {
@@ -101,6 +102,8 @@ Be concise. Only include approaches/decisions if they're clearly evident from th
             filesChanged,
             filesStaged,
             recentCommits,
+            source: "summarize",
+            agent: (0, agents_1.detectAgent)(),
         };
         await (0, context_1.saveContext)(entry);
         console.log(chalk_1.default.green(`\n✓ AI-generated context saved for branch: ${chalk_1.default.bold(branch)}`));

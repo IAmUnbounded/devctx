@@ -13,6 +13,7 @@ import {
 } from "../core/git";
 import { extractFromEditorSessions } from "../core/parser";
 import { ContextEntry } from "../core/types";
+import { detectAgent } from "../core/agents";
 import { loadConfig } from "../utils/config";
 
 export async function watchCommand(options?: { interval?: string }) {
@@ -85,6 +86,8 @@ export async function watchCommand(options?: { interval?: string }) {
                     filesChanged,
                     filesStaged,
                     recentCommits,
+                    source: "watch",
+                    agent: detectAgent({ name: chatContext?.agent, sessionId: chatContext?.sessionId, model: chatContext?.model }),
                 };
 
                 await saveContext(entry);

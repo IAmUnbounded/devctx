@@ -1,4 +1,9 @@
-export declare function resumeCommand(options?: {
+export interface ResumeOptions {
     branch?: string;
     stdout?: boolean;
-}): Promise<void>;
+    for?: string;
+    format?: string;
+    budget?: string;
+    protocol?: boolean;
+}
+export declare function resumeCommand(options?: ResumeOptions): Promise<void>;

@@ -5,8 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.compressCommand = compressCommand;
 const chalk_1 = __importDefault(require("chalk"));
-const fs_1 = __importDefault(require("fs"));
-const path_1 = __importDefault(require("path"));
+const uuid_1 = require("uuid");
 const context_1 = require("../core/context");
 const git_1 = require("../core/git");
 const ai_1 = require("../core/ai");
@@ -71,23 +70,24 @@ Be concise but preserve important decisions and learnings.`;
             console.log(chalk_1.default.red("✗ Could not parse AI compression result."));
             return;
         }
-        // Create compressed entry from the oldest entry's metadata
+        // The summary is a new entry that supersedes the old ones. Nothing is
+        // deleted, so a shared .devctx/ stays merge-safe and history is recoverable.
         const compressed = {
             ...toCompress[0],
+            id: (0, uuid_1.v4)(),
             task: parsed.task || toCompress[0].task,
             approaches: parsed.approaches || [],
             decisions: parsed.decisions || [],
             currentState: parsed.currentState || "",
             nextSteps: parsed.nextSteps || [],
-            timestamp: toCompress[0].timestamp, // keep oldest timestamp
+            timestamp: toCompress[0].timestamp, // keep oldest timestamp so ordering holds
+            source: "compress",
+            handoff: undefined,
+            supersedes: toCompress.map((e) => e.id),
         };
-        // Replace branch file with compressed + latest
-        const dir = await (0, context_1.getDevCtxDir)();
-        const branchFile = path_1.default.join(dir, "branches", `${branch.replace(/\//g, "__")}.json`);
-        const newEntries = [compressed, latest];
-        fs_1.default.writeFileSync(branchFile, JSON.stringify(newEntries, null, 2));
+        await (0, context_1.saveContext)(compressed);
         console.log(chalk_1.default.green(`✓ Compressed ${entries.length} entries → 2 entries for branch: ${chalk_1.default.bold(branch)}`));
-        console.log(chalk_1.default.gray(`  Kept: 1 compressed summary + latest entry`));
+        console.log(chalk_1.default.gray(`  Kept: 1 compressed summary + latest entry (originals remain on disk, marked superseded)`));
         console.log(chalk_1.default.cyan(`  Summary: ${parsed.task}`));
         console.log();
     }

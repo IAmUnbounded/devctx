@@ -11,6 +11,7 @@ import {
 } from "../core/git";
 import { callAI } from "../core/ai";
 import { ContextEntry } from "../core/types";
+import { detectAgent } from "../core/agents";
 import simpleGit from "simple-git";
 
 const git = simpleGit();
@@ -113,6 +114,8 @@ Be concise. Only include approaches/decisions if they're clearly evident from th
             filesChanged,
             filesStaged,
             recentCommits,
+            source: "summarize",
+            agent: detectAgent(),
         };
 
         await saveContext(entry);

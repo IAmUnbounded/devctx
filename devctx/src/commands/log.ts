@@ -1,4 +1,5 @@
 import chalk from "chalk";
+import { agentLabel } from "../core/agents";
 import { isInitialized, loadBranchContext, loadAllSessions } from "../core/context";
 import { getCurrentBranch } from "../core/git";
 
@@ -21,7 +22,7 @@ export async function logCommand(options?: { all?: boolean; count?: string }) {
       console.log(chalk.bold("\nAll branches:\n"));
       sessions.slice(0, count).forEach((s) => {
         const date = new Date(s.timestamp).toLocaleString();
-        console.log(`  ${chalk.gray(`[${date}]`)} ${chalk.cyan(s.branch)} ${s.task}`);
+        console.log(`  ${chalk.gray(`[${date}]`)} ${chalk.cyan(s.branch)} ${chalk.magenta(agentLabel(s.agent))} ${s.task}`);
       });
     } else {
       const branch = await getCurrentBranch();
@@ -38,7 +39,8 @@ export async function logCommand(options?: { all?: boolean; count?: string }) {
         .reverse()
         .forEach((e) => {
           const date = new Date(e.timestamp).toLocaleString();
-          console.log(`  ${chalk.gray(`[${date}]`)} ${e.task}`);
+          const ho = e.handoff ? chalk.yellow(` [handoff → ${e.handoff.to}: ${e.handoff.status}]`) : "";
+          console.log(`  ${chalk.gray(`[${date}]`)} ${chalk.magenta(agentLabel(e.agent))} ${e.task}${ho}`);
           if (e.currentState) {
             console.log(`    ${chalk.gray("└─")} ${e.currentState}`);
           }
